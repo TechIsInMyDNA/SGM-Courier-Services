@@ -1,5 +1,24 @@
 [
   {
+    "id": "sgm_1797863592740",
+    "date": "21/12/2026 08:00 PM",
+    "rawDate": "2026-12-21",
+    "rawTime": "20:00",
+    "to": "KUSUMDEVI AGRAWAL\nPALM BELAGIO\nRAIPUR\nMOB:-7000079501\n\nVIA ARPIT AGRAWAL\nSHYAM KUNJ\nNEMICHAND GALI \nRAIPUR\nMOB:-7000716573",
+    "from": "Shree Ganesh Medicals\nShop No. 6\nIndira Gandhi Stadium\nGondia (MH) - 441601\nMob:- 9403346235\n9595989017",
+    "wt": "350 Gram",
+    "custName": "KUSUMDEVI AGRAWAL",
+    "custMobile": "7000079501",
+    "custCity": "RAIPUR",
+    "partner": "NARESH BHIYA",
+    "tracking": "VIA NARESH BHIYA",
+    "cost": 0,
+    "billed": 0,
+    "received": 0,
+    "due": 0,
+    "status": "PAID"
+  },
+  {
     "id": "sgm_1797233200787",
     "date": "14/12/2026 12:45 PM",
     "rawDate": "2026-12-14",
