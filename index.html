@@ -775,7 +775,10 @@ Mob:- 9403346235
       entries: [],
       editingId: null,
       sha: null,
-      branchReady: false
+      branchReady: false,
+      isPushing: false,
+      isSyncing: false,
+      needsPushRetry: false
     };
 
     const elements = {
@@ -805,7 +808,7 @@ Mob:- 9403346235
 
     window.addEventListener('DOMContentLoaded', () => {
       initDate();
-      loadLocalData(); // First load local storage for instant display
+      loadLocalData();
       renderUI();
       bindEvents();
       initSync();
@@ -846,13 +849,25 @@ Mob:- 9403346235
       try {
         const raw = localStorage.getItem('sgm_courier_db');
         if (raw) state.entries = JSON.parse(raw);
+        if (localStorage.getItem('sgm_courier_pending') === '1') {
+          state.needsPushRetry = true;
+        }
       } catch (e) {
         state.entries = [];
       }
     }
 
-    function saveLocalData() {
+    function saveLocalData(markPending = false) {
       localStorage.setItem('sgm_courier_db', JSON.stringify(state.entries));
+      if (markPending) {
+        state.needsPushRetry = true;
+        localStorage.setItem('sgm_courier_pending', '1');
+      }
+    }
+
+    function clearPendingFlag() {
+      state.needsPushRetry = false;
+      localStorage.removeItem('sgm_courier_pending');
     }
 
     function getDecryptedToken() {
@@ -886,7 +901,8 @@ Mob:- 9403346235
           headers: {
             'Authorization': `token ${token}`,
             'Accept': 'application/vnd.github.v3+json'
-          }
+          },
+          cache: 'no-store'
         });
 
         if (checkRes.status === 200) {
@@ -899,7 +915,8 @@ Mob:- 9403346235
             headers: {
               'Authorization': `token ${token}`,
               'Accept': 'application/vnd.github.v3+json'
-            }
+            },
+            cache: 'no-store'
           });
           const repoData = await repoRes.json();
           const defBranch = repoData.default_branch || 'main';
@@ -908,7 +925,8 @@ Mob:- 9403346235
             headers: {
               'Authorization': `token ${token}`,
               'Accept': 'application/vnd.github.v3+json'
-            }
+            },
+            cache: 'no-store'
           });
           const refData = await refRes.json();
           const commitSha = refData.object.sha;
@@ -937,6 +955,22 @@ Mob:- 9403346235
       return false;
     }
 
+    async function fetchLatestSha(token) {
+      const url = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${FILE_PATH}?ref=${DATA_BRANCH}&_=${Date.now()}`;
+      const res = await fetch(url, {
+        headers: {
+          'Authorization': `token ${token}`,
+          'Accept': 'application/vnd.github.v3+json'
+        },
+        cache: 'no-store'
+      });
+      if (res.status === 200) {
+        const data = await res.json();
+        return data.sha;
+      }
+      return null;
+    }
+
     async function syncFromGitHub() {
       const token = getDecryptedToken();
       if (!token) {
@@ -944,6 +978,16 @@ Mob:- 9403346235
         return;
       }
 
+      // Skip background pull if a push is in progress
+      if (state.isPushing || state.isSyncing) return;
+
+      // If local edits haven't synced yet, push them first instead of overwriting!
+      if (state.needsPushRetry) {
+        await pushToGitHub();
+        return;
+      }
+
+      state.isSyncing = true;
       try {
         updateSyncBadge('syncing', 'Syncing...');
         await ensureDataBranch(token);
@@ -953,51 +997,75 @@ Mob:- 9403346235
           headers: {
             'Authorization': `token ${token}`,
             'Accept': 'application/vnd.github.v3+json'
-          }
+          },
+          cache: 'no-store'
         });
 
         if (res.status === 200) {
           const data = await res.json();
-          state.sha = data.sha;
-          const parsed = JSON.parse(decodeURIComponent(escape(atob(data.content))));
-          if (Array.isArray(parsed)) {
-            state.entries = parsed;
-            saveLocalData();
-            renderUI();
+          // Re-check flag in case user clicked Save during fetch
+          if (!state.isPushing && !state.needsPushRetry) {
+            state.sha = data.sha;
+            const parsed = JSON.parse(decodeURIComponent(escape(atob(data.content))));
+            if (Array.isArray(parsed)) {
+              state.entries = parsed;
+              saveLocalData(false);
+              renderUI();
+            }
           }
           updateSyncBadge('ready', 'Data Branch Synced');
         } else if (res.status === 404) {
-          // If file not in data branch yet, grab from main once and push to data branch
           try {
             const mainRes = await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${FILE_PATH}?ref=main`, {
-              headers: { 'Authorization': `token ${token}`, 'Accept': 'application/vnd.github.v3+json' }
+              headers: { 'Authorization': `token ${token}`, 'Accept': 'application/vnd.github.v3+json' },
+              cache: 'no-store'
             });
             if (mainRes.status === 200) {
               const mainData = await mainRes.json();
               const mainParsed = JSON.parse(decodeURIComponent(escape(atob(mainData.content))));
               if (Array.isArray(mainParsed)) {
                 state.entries = mainParsed;
-                saveLocalData();
+                saveLocalData(true);
                 renderUI();
               }
             }
           } catch(ex) {}
+          state.isSyncing = false;
           await pushToGitHub();
+          return;
         } else {
           updateSyncBadge('error', 'Auth/API Error');
         }
       } catch (err) {
         updateSyncBadge('error', 'Network Error');
+      } finally {
+        state.isSyncing = false;
       }
     }
 
-    async function pushToGitHub() {
+    async function pushToGitHub(retryCount = 0) {
       const token = getDecryptedToken();
-      if (!token) return;
+      if (!token) return false;
 
+      if (state.isPushing && retryCount === 0) {
+        // Queue another push after the current one finishes
+        state.needsPushRetry = true;
+        return false;
+      }
+
+      state.isPushing = true;
       try {
-        updateSyncBadge('syncing', 'Pushing Live...');
-        await ensureDataBranch(token);
+        updateSyncBadge('syncing', retryCount > 0 ? `Retrying (${retryCount})...` : 'Pushing Live...');
+        const branchOk = await ensureDataBranch(token);
+        if (!branchOk) {
+          throw new Error('Branch not ready');
+        }
+
+        // Always get fresh SHA on retry or when SHA is missing
+        if (!state.sha || retryCount > 0) {
+          const freshSha = await fetchLatestSha(token);
+          if (freshSha) state.sha = freshSha;
+        }
 
         const jsonText = JSON.stringify(state.entries, null, 2);
         const b64 = btoa(unescape(encodeURIComponent(jsonText)));
@@ -1022,18 +1090,37 @@ Mob:- 9403346235
         if (res.ok) {
           const resp = await res.json();
           state.sha = resp.content.sha;
+          clearPendingFlag();
           updateSyncBadge('ready', 'Data Branch Synced');
+          state.isPushing = false;
+          return true;
+        } else if ((res.status === 409 || res.status === 422) && retryCount < 3) {
+          // SHA conflict: fetch latest SHA and auto-retry!
+          state.sha = null;
+          await new Promise(r => setTimeout(r, 500));
+          return await pushToGitHub(retryCount + 1);
         } else {
-          updateSyncBadge('error', 'Push Failed');
+          state.needsPushRetry = true;
+          localStorage.setItem('sgm_courier_pending', '1');
+          updateSyncBadge('error', 'Push Pending (Retry)');
         }
       } catch (e) {
-        updateSyncBadge('error', 'Sync Failed');
+        state.needsPushRetry = true;
+        localStorage.setItem('sgm_courier_pending', '1');
+        updateSyncBadge('error', 'Sync Pending (Offline)');
+      } finally {
+        state.isPushing = false;
       }
+      return false;
     }
 
     function initSync() {
       syncFromGitHub();
       setInterval(syncFromGitHub, 15000);
+      window.addEventListener('online', () => {
+        if (state.needsPushRetry) pushToGitHub();
+        else syncFromGitHub();
+      });
     }
 
     function resetForm() {
@@ -1189,7 +1276,7 @@ Mob:- 9403346235
         state.entries.unshift(record);
       }
 
-      saveLocalData();
+      saveLocalData(true);
       renderUI();
       pushToGitHub();
 
@@ -1280,7 +1367,7 @@ Mob:- 9403346235
     window.actionDelete = function(id) {
       if (confirm('Kya aap yeh entry delete karna chahte hain?')) {
         state.entries = state.entries.filter(x => x.id !== id);
-        saveLocalData();
+        saveLocalData(true);
         renderUI();
         pushToGitHub();
         if (state.editingId === id) resetForm();
@@ -1435,7 +1522,7 @@ Mob:- 9403346235
             if (Array.isArray(arr)) {
               if (confirm(`${arr.length} records restore karne hain?`)) {
                 state.entries = arr;
-                saveLocalData();
+                saveLocalData(true);
                 renderUI();
                 pushToGitHub();
                 alert('Database successfully restore ho gaya!');
